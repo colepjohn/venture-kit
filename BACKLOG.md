@@ -32,6 +32,8 @@ Add evidence to existing items instead of duplicating. `/venture-kit:improve-kit
 | 25 | P3 | Pace/length rules must come from measured data, not guesses | Narrator measured 128 wpm vs 150 assumed; script ran 21 min | Open |
 | 26 | P3 | Role subagents that find a bug in another role's code should file a proposal, but `docs/proposals/` isn't scaffolded | Visual Director couldn't file one | Open |
 | 27 | P2 | `stage_input.py` and the runner's skip check ignored `hash_files` (key differed from the orchestrator's) | Fixed in v0.2.0 | Done |
-| 28 | P2 | n8n stops at a rejected stage instead of running the revision loop itself | Only `orchestrate.py` knows about `revise:`. Option: n8n calls one runner endpoint that drives the orchestrator | Open |
-| 29 | P2 | A `blocked` stage stays blocked even after its input changes | `orchestrate.py` exits 5 before checking freshness; today someone must delete the stage's output.json. Safe default for a legal red, awkward for a missing input | Open |
-| 30 | P2 | Ventures keep the script copies they were scaffolded with | A kit update does not reach `scripts/` in an existing venture repo; needs an `upgrade` mode in `scaffold.py` | Open |
+| 28 | P1 | Fixing a worker didn't re-run its stage ("already done" on stale code) | Fixed in v0.2.0: the stage's worker script is part of its input key | Done |
+| 29 | P1 | A re-fetch with identical content (new timestamps, raw-byte nonces) made every downstream judgment stage stale | Fixed in v0.2.0: `stable()` drops `*_at` and `volatile_*` keys before hashing; `scripts/rekey.py` re-keys judgment stages once after a hashing-scheme change (logged to ledger/rekey.log) | Done |
+| 30 | P2 | n8n stops at a rejected stage instead of running the revision loop itself | Only `orchestrate.py` knows about `revise:`. Option: n8n calls one runner endpoint that drives the orchestrator | Open |
+| 31 | P2 | A `blocked` stage stays blocked even after its input changes | `orchestrate.py` exits 5 before checking freshness; today someone must delete the stage's output.json. Safe default for a legal red, awkward for a missing input | Open |
+| 32 | P2 | Ventures keep the script copies they were scaffolded with | A kit update does not reach `scripts/` in an existing venture repo; needs an `upgrade` mode in `scaffold.py` | Open |

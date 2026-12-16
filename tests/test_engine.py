@@ -150,6 +150,35 @@ def test_paid_stage_is_charged_once():
     assert (v.root / "runs" / JOB / "buy" / "charges.txt").read_text() == "x"
 
 
+def test_input_key():
+    v = Venture()
+    code = ("import sys,json; sys.path.insert(0,'scripts'); from worker_lib import input_hash as h; "
+            "t=lambda x: h({'a': x}); print(json.dumps([t({'fetched_at':'2026-01-01T10:00:00Z'})==t({'fetched_at':'2027-01-01T10:00:00Z'}),"
+            "t({'cut_at':1.5})==t({'cut_at':9.5}), h({},['a.txt'])==h({},['a.txt'])]))")
+    assert json.loads(v.py("-c", code).stdout) == [True, False, True]
+    v.draft("good")
+    v.orch()
+    w = v.root / "pipeline/workers/lint.py"
+    src = w.read_bytes().replace(b"\r\n", b"\n")
+    key = v.info("lint")["input_hash"]
+    w.write_bytes(src.replace(b"\n", b"\r\n"))
+    assert v.info("lint")["input_hash"] == key, "line endings must not change the key"
+    w.write_bytes(src + b"# fixed\n")
+    assert v.info("lint")["already_passed"] is False, "a changed worker must run again"
+
+
+def test_rekey():
+    v = Venture()
+    v.draft("good")
+    out = v.root / "runs" / JOB / "draft" / "output.json"
+    doc = json.loads(out.read_text())
+    good = doc["input_hash"]
+    out.write_text(json.dumps({**doc, "input_hash": "old-key-12345"}))
+    r = v.py("scripts/rekey.py", JOB, "--reason", "test")
+    assert r.returncode == 0 and json.loads(out.read_text(encoding="utf-8"))["input_hash"] == good, r
+    assert f"old-key-1234 -> {good[:12]}" in (v.root / "ledger" / "rekey.log").read_text()
+
+
 def test_doc2md_utf8():
     d = Path(tempfile.mkdtemp())
     xml = "<doc><paragraph heading='1'>Caf\u00e9 \u201d \U0001f7e2</paragraph></doc>"

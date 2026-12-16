@@ -94,18 +94,38 @@ def missing_inputs(job_id: str, stage: str, up: dict) -> list[str]:
     return [n for n in need if n not in up]
 
 
+TIMESTAMP = re.compile(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d")
+
+
+def stable(obj):
+    """Drop volatile fields before hashing: `*_at` keys that hold a timestamp, and keys starting with `volatile_`.
+    A re-fetch that returns the same content then leaves every downstream stage fresh. Other `*_at` values
+    (cut_at: 12.5) are real content and stay in the key."""
+    if isinstance(obj, dict):
+        return {k: stable(v) for k, v in obj.items() if not (
+            k.startswith("volatile_") or (k.endswith("_at") and isinstance(v, str) and TIMESTAMP.match(v)))}
+    if isinstance(obj, list):
+        return [stable(v) for v in obj]
+    return obj
+
+
 def input_hash(obj: dict, files: list[str] | None = None) -> str:
-    h = hashlib.sha256(json.dumps(obj, sort_keys=True).encode())
+    h = hashlib.sha256(json.dumps(stable(obj), sort_keys=True).encode())
     for f in files or []:
         p = ROOT / f
         h.update(f.encode())
-        h.update(p.read_bytes() if p.exists() else b"<missing>")
+        data = p.read_bytes() if p.exists() else b"<missing>"
+        h.update(data if b"\0" in data else data.replace(b"\r\n", b"\n"))  # same key for Windows and Linux checkouts
     return h.hexdigest()
 
 
 def hash_files(sd: dict, job_id: str) -> list[str]:
-    """`hash_files:` from stages.yaml; "{job}" is replaced by the job id (e.g. jobs/{job}.yaml)."""
-    return [f.replace("{job}", job_id) for f in sd.get("hash_files", []) or []]
+    """`hash_files:` from stages.yaml ("{job}" -> job id, e.g. jobs/{job}.yaml), plus the stage's own worker
+    script: a fixed worker re-runs its stage instead of skipping on a stale "already done"."""
+    files = [f.replace("{job}", job_id) for f in sd.get("hash_files", []) or []]
+    if sd.get("worker"):
+        files.append(sd["worker"])
+    return files
 
 
 def file_entry(path: Path) -> dict:
