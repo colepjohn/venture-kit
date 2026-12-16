@@ -1,0 +1,7 @@
+# Hard limits enforced in code. Only the CEO changes this file (agents are denied edits).
+monthly_budget_usd: {{MONTHLY_CAP}}
+coo_per_tool_usd: {{PER_TOOL}}
+coo_one_off_usd: {{ONE_OFF}}
+max_claude_runs_per_hour: 20
+max_stage_retries: 3
+kill_switch: false   # true stops the runner from executing anything

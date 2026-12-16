@@ -1,0 +1,8 @@
+secrets/*
+!secrets/.env.example
+.env
+orchestration/.env
+runs/*
+!runs/.gitkeep
+.venv/
+__pycache__/

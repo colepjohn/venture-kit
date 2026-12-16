@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(./secrets/**)",
+      "Read(./orchestration/.env)",
+      "Read(./.env)",
+      "Edit(./config/limits.yaml)",
+      "Write(./config/limits.yaml)"
+    ]
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "name": "venture-kit",
+  "owner": { "name": "Cole" },
+  "plugins": [
+    { "name": "venture-kit", "source": "./", "description": "Portable venture operating system kit" }
+  ]
+}

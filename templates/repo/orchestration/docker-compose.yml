@@ -1,0 +1,15 @@
+services:
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:3          # pin a minor (e.g. 3.6) after first install
+    restart: unless-stopped
+    ports: ["127.0.0.1:5678:5678"]            # local only
+    env_file: .env                            # N8N_ENCRYPTION_KEY, GENERIC_TIMEZONE, TZ
+    environment:
+      - N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS=true
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./workflows:/backup/workflows
+volumes:
+  n8n_data:

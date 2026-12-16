@@ -1,0 +1,16 @@
+# Pipeline definition. Order matters. kind: J (judgment, claude -p) or M (mechanical, script).
+# The runner only executes stages listed here. Add stages with /venture-kit:add-stage.
+venture: "{{VENTURE_SLUG}}"
+stages:
+  - name: example-research
+    kind: J
+    owner: research-analyst
+    gate: quality-gatekeeper
+    contract: contracts/example-research.schema.json
+    timeout_s: 1800
+  - name: example-transform
+    kind: M
+    owner: ops
+    worker: pipeline/workers/example_transform.py
+    contract: contracts/example-transform.schema.json
+    timeout_s: 600
