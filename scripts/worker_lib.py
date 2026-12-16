@@ -94,8 +94,18 @@ def missing_inputs(job_id: str, stage: str, up: dict) -> list[str]:
     return [n for n in need if n not in up]
 
 
+def stable(obj):
+    """Drop volatile fields before hashing: keys ending in `_at` (timestamps) or starting with `volatile_`.
+    A re-fetch that returns the same content then leaves every downstream stage fresh."""
+    if isinstance(obj, dict):
+        return {k: stable(v) for k, v in obj.items() if not (k.endswith("_at") or k.startswith("volatile_"))}
+    if isinstance(obj, list):
+        return [stable(v) for v in obj]
+    return obj
+
+
 def input_hash(obj: dict, files: list[str] | None = None) -> str:
-    h = hashlib.sha256(json.dumps(obj, sort_keys=True).encode())
+    h = hashlib.sha256(json.dumps(stable(obj), sort_keys=True).encode())
     for f in files or []:
         p = ROOT / f
         h.update(f.encode())
@@ -104,8 +114,12 @@ def input_hash(obj: dict, files: list[str] | None = None) -> str:
 
 
 def hash_files(sd: dict, job_id: str) -> list[str]:
-    """`hash_files:` from stages.yaml; "{job}" is replaced by the job id (e.g. jobs/{job}.yaml)."""
-    return [f.replace("{job}", job_id) for f in sd.get("hash_files", []) or []]
+    """`hash_files:` from stages.yaml ("{job}" -> job id, e.g. jobs/{job}.yaml), plus the stage's own worker
+    script: a fixed worker re-runs its stage instead of skipping on a stale "already done"."""
+    files = [f.replace("{job}", job_id) for f in sd.get("hash_files", []) or []]
+    if sd.get("worker"):
+        files.append(sd["worker"])
+    return files
 
 
 def file_entry(path: Path) -> dict:
