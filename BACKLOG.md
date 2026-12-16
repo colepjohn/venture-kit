@@ -14,7 +14,7 @@ Add evidence to existing items instead of duplicating. `/venture-kit:improve-kit
 | 7 | P2 | Gate scores and first-pass rate rolled into the scorecard by a script, not by reading files | "Automate the repeatable" | Open |
 | 8 | P2 | Runner as a proper Windows service with log rotation (NSSM or Task Scheduler XML) | Task Scheduler one-liner has no log capture | Open |
 | 9 | P3 | Plugin icon (`.claude-plugin/icon.png`) | `claude plugin validate` warning | Open |
-| 10 | P3 | Tests: pytest suite for worker_lib, runner, scaffold, run in CI on the kit repo | Guard covered in v0.1.1 (`tests/test_guard.py`); the rest is open | Partly done |
+| 10 | P3 | Tests: run the suite in CI on the kit repo | `tests/test_guard.py` (v0.1.1) and `tests/test_engine.py` (v0.2.0) exist and need no Claude or n8n; CI is open | Partly done |
 | 11 | P3 | Kit guide (`docs/kit.md`) regenerated from the Claude Doc on each release | Two copies can drift | Open |
 | 12 | P1 | Test on ColePC what v0.1.1 did not: runner as a Task Scheduler job at logon, published schedules, heartbeat and error alerts firing, export/restore from a backup | Needs a real venture, the n8n owner login and an alert webhook | Open |
 | 13 | P2 | Decide whether the secrets hook should act only inside venture repos | Installed for the whole user account, it blocks `.env` access for Claude in every project on the PC, not just ventures | Open, CEO's call |
@@ -32,3 +32,6 @@ Add evidence to existing items instead of duplicating. `/venture-kit:improve-kit
 | 25 | P3 | Pace/length rules must come from measured data, not guesses | Narrator measured 128 wpm vs 150 assumed; script ran 21 min | Open |
 | 26 | P3 | Role subagents that find a bug in another role's code should file a proposal, but `docs/proposals/` isn't scaffolded | Visual Director couldn't file one | Open |
 | 27 | P2 | `stage_input.py` and the runner's skip check ignored `hash_files` (key differed from the orchestrator's) | Fixed in v0.2.0 | Done |
+| 28 | P2 | n8n stops at a rejected stage instead of running the revision loop itself | Only `orchestrate.py` knows about `revise:`. Option: n8n calls one runner endpoint that drives the orchestrator | Open |
+| 29 | P2 | A `blocked` stage stays blocked even after its input changes | `orchestrate.py` exits 5 before checking freshness; today someone must delete the stage's output.json. Safe default for a legal red, awkward for a missing input | Open |
+| 30 | P2 | Ventures keep the script copies they were scaffolded with | A kit update does not reach `scripts/` in an existing venture repo; needs an `upgrade` mode in `scaffold.py` | Open |

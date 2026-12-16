@@ -111,7 +111,8 @@ def hash_files(sd: dict, job_id: str) -> list[str]:
 def file_entry(path: Path) -> dict:
     """Asset record for payloads: binary outputs are referenced by path + sha256, never embedded."""
     data = Path(path).read_bytes()
-    rel = str(Path(path).resolve().relative_to(ROOT)) if Path(path).resolve().is_relative_to(ROOT) else str(path)
+    full, root = Path(path).resolve(), ROOT.resolve()
+    rel = full.relative_to(root).as_posix() if full.is_relative_to(root) else str(path)
     return {"path": rel, "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
 
 
@@ -140,6 +141,13 @@ def write_feedback(job_id: str, target: str, source: str, items: list) -> None:
     doc = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {"rounds": []}
     doc["rounds"].append({"from": source, "at": now(), "items": items})
     write_atomic(p, doc)
+
+
+def feedback_pending(job_id: str, stage: str) -> bool:
+    """True when a later stage sent findings back after this stage last wrote its output: passed, but not done."""
+    d = stage_dir(job_id, stage)
+    fb, out = d / "feedback.json", d / "output.json"
+    return fb.exists() and out.exists() and fb.stat().st_mtime_ns > out.stat().st_mtime_ns
 
 
 def ledger(job_id: str, stage: str, kind: str, cost: float, duration: float, status: str) -> None:
@@ -187,7 +195,8 @@ def run_worker(stage: str, job_id: str, do_work: Callable[..., dict | Result]) -
     key = input_hash(up, hash_files(sd, job_id))
     if out.exists():
         prev = json.loads(out.read_text(encoding="utf-8"))
-        if prev.get("input_hash") == key and prev.get("status") == "passed" and assets_intact(prev.get("payload", {})):
+        if prev.get("input_hash") == key and prev.get("status") == "passed" and assets_intact(prev.get("payload", {})) \
+                and not feedback_pending(job_id, stage):
             log(stage, job_id, "skip: already done for this input")
             return 0
     d.mkdir(parents=True, exist_ok=True)

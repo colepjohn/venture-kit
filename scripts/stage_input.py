@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from worker_lib import ContractError, hash_files, input_hash, now, stage_def, stage_dir, upstream  # noqa: E402
+from worker_lib import ContractError, feedback_pending, hash_files, input_hash, now, stage_def, stage_dir, upstream  # noqa: E402
 
 
 def main() -> int:
@@ -26,7 +26,8 @@ def main() -> int:
     key = input_hash(payloads, hash_files(stage_def(stage), job_id))  # same key the orchestrator checks
     prev = json.loads(out.read_text(encoding="utf-8")) if out.exists() else {}
     print(json.dumps({"inputs": paths, "input_hash": key, "created_at": now(),
-                      "already_passed": prev.get("status") == "passed" and prev.get("input_hash") == key}, indent=2))
+                      "already_passed": prev.get("status") == "passed" and prev.get("input_hash") == key
+                      and not feedback_pending(job_id, stage)}, indent=2))
     return 0
 
 

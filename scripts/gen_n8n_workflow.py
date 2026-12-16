@@ -2,7 +2,7 @@
 
 Writes:
   pipeline.json   Manual + Schedule trigger -> make job_id -> one HTTP Request per stage to the runner
-                  (3 tries, 30 s apart) -> IF status == passed, else Stop and Error.
+                  (3 tries, 5 s apart: n8n's maximum wait) -> IF status == passed, else Stop and Error.
   heartbeat.json  Every 15 min GET /health on the runner; errors go to the error workflow.
   errors.json     Error Trigger -> notify (placeholder HTTP node: point it at your alert channel).
 
@@ -72,7 +72,7 @@ def pipeline(cron: str, venture: str) -> dict:
             "jsonBody": "={{ JSON.stringify({ job_id: $('New job id').item.json.job_id, stage: '"
                         + s["name"] + "' }) }}",
             "options": {"timeout": int(s.get("timeout_s", 1800)) * 1000 + 60000}},
-            [x, 100], credentials=cred_ref(venture), retryOnFail=True, maxTries=3, waitBetweenTries=30000))
+            [x, 100], credentials=cred_ref(venture), retryOnFail=True, maxTries=3, waitBetweenTries=5000))
         nodes.append(node(chk, "n8n-nodes-base.if", 2, {
             "conditions": {"options": {"caseSensitive": True, "typeValidation": "loose"},
                            "conditions": [{"leftValue": "={{ $json.status }}", "rightValue": "passed",
@@ -94,7 +94,7 @@ def heartbeat(venture: str) -> dict:
         node("Every 15 min", "n8n-nodes-base.scheduleTrigger", 1.2,
              {"rule": {"interval": [{"field": "minutes", "minutesInterval": 15}]}}, [0, 0]),
         node("Runner health", "n8n-nodes-base.httpRequest", 4.2, {"url": f"{RUNNER}/health"}, [250, 0],
-             retryOnFail=True, maxTries=2, waitBetweenTries=60000),
+             retryOnFail=True, maxTries=2, waitBetweenTries=5000),
     ]
     return {"id": stable_id(venture, "heartbeat"), "name": f"{venture} heartbeat", "nodes": nodes,
             "connections": {"Every 15 min": {"main": [[{"node": "Runner health", "type": "main", "index": 0}]]}},

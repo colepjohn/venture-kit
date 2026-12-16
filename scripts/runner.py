@@ -31,7 +31,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import yaml  # noqa: E402
 from worker_lib import (  # noqa: E402
-    JOB_ID, ROOT, ContractError, hash_files, input_hash, ledger, log, set_status, stage_def, stage_dir, upstream, validate)
+    JOB_ID, ROOT, ContractError, feedback_pending, hash_files, input_hash, ledger, log, set_status, stage_def,
+    stage_dir, upstream, validate)
 
 HOST = os.environ.get("RUNNER_HOST", "127.0.0.1")
 PORT = int(os.environ.get("RUNNER_PORT", "8765"))
@@ -94,11 +95,25 @@ def already_passed(job_id: str, stage: str) -> dict | None:
     out = stage_dir(job_id, stage) / "output.json"
     try:
         doc = json.loads(out.read_text(encoding="utf-8"))
-        if doc.get("status") == "passed" and doc.get("input_hash") == input_hash(upstream(job_id, stage)[0], hash_files(stage_def(stage), job_id)):
+        key = input_hash(upstream(job_id, stage)[0], hash_files(stage_def(stage), job_id))
+        if doc.get("status") == "passed" and doc.get("input_hash") == key and not feedback_pending(job_id, stage):
             validate(doc, stage)
             return doc
     except (OSError, json.JSONDecodeError, ContractError):
         pass
+    return None
+
+
+def worker_verdict(job_id: str, stage: str, paid: bool) -> dict | None:
+    """The worker's own failed/blocked result, sent as HTTP 200 so n8n stops instead of retrying. Workers already
+    retry transient errors themselves, and an HTTP retry would buy a `paid: true` stage again. The text goes under
+    "reason", never "error": n8n retries a 200 whose JSON has an "error" key (seen on n8n 3.6.4)."""
+    st = json.loads((stage_dir(job_id, stage) / "status.json").read_text(encoding="utf-8"))
+    if st.get("status") in ("failed", "blocked"):
+        return {"status": st["status"], "reason": st.get("note") or "see the worker log"}
+    if paid:
+        set_status(job_id, stage, "failed", "paid worker crashed")
+        return {"status": "failed", "reason": "paid worker crashed: check for a charge before rerunning"}
     return None
 
 
@@ -180,6 +195,10 @@ def run_stage(job_id: str, stage: str) -> tuple[int, dict]:
             except json.JSONDecodeError:
                 res = {}
         out = stage_dir(job_id, stage) / "output.json"
+        if sd["kind"] == "M" and proc.returncode != 0:
+            verdict = worker_verdict(job_id, stage, bool(sd.get("paid")))
+            if verdict:
+                return 200, verdict
         if proc.returncode != 0 or not out.exists():
             set_status(job_id, stage, "failed", (proc.stderr or proc.stdout)[-2000:])
             if sd["kind"] == "J":  # mechanical workers write their own ledger row
@@ -195,6 +214,8 @@ def run_stage(job_id: str, stage: str) -> tuple[int, dict]:
         return 200, doc
     except subprocess.TimeoutExpired:
         set_status(job_id, stage, "failed", "timeout")
+        if sd.get("paid"):
+            return 200, {"status": "failed", "reason": "timeout on a paid stage: check for a charge before rerunning"}
         return 504, {"status": "failed", "error": "timeout"}
     except ContractError as e:
         set_status(job_id, stage, "failed", str(e))

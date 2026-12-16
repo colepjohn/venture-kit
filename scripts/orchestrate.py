@@ -25,7 +25,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from worker_lib import ROOT, hash_files, input_hash, load_stages, stage_dir, upstream, write_atomic  # noqa: E402
+from worker_lib import (  # noqa: E402
+    JOB_ID, ROOT, feedback_pending, hash_files, input_hash, load_stages, stage_dir, upstream, write_feedback)
 
 ARCHIVE_FILES = ("plan.md", "decision-log.md", "feedback.json", "status.json", "gate.md", "output.json", "review.md")
 MAX_ARCHIVE_BYTES = 400_000
@@ -38,27 +39,38 @@ def state(job: str, s: dict) -> tuple[str, bool]:
     doc = json.loads(out.read_text(encoding="utf-8"))
     up, _ = upstream(job, s["name"])
     fresh = doc.get("input_hash") == input_hash(up, hash_files(s, job))
+    if doc.get("status") == "passed" and feedback_pending(job, s["name"]):
+        fresh = False  # a later stage asked for a revision
     return doc.get("status", "pending"), fresh
 
 
-def loops_file(job: str) -> Path:
-    return ROOT / "runs" / job / "loops.json"
+def rounds(job: str, target: str) -> list[dict]:
+    p = stage_dir(job, target) / "feedback.json"
+    return json.loads(p.read_text(encoding="utf-8")).get("rounds", []) if p.exists() else []
 
 
-def bump_loop(job: str, stage: str) -> int:
-    p = loops_file(job)
-    d = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
-    d[stage] = d.get(stage, 0) + 1
-    write_atomic(p, d)
-    return d[stage]
+def loops(job: str, s: dict) -> int:
+    """Revision loops a stage has caused = rounds of feedback it sent back. Read from the files, so asking twice
+    never counts twice and a stage run by the runner counts the same as one run here."""
+    return sum(r.get("from") == s["name"] for r in rounds(job, s["revise"])) if s.get("revise") else 0
+
+
+def send_back(job: str, s: dict) -> int:
+    """Point at the stage that must revise, or escalate when `s` has used up its loops."""
+    name, target, n, limit = s["name"], s["revise"], loops(job, s), int(s.get("max_loops", 2))
+    if n > limit:
+        print(f"ESCALATE: {name} still fails after {limit} revision loops; unit lead decides")
+        return 4
+    print(f"REVISE: {name} failed (loop {n} of {limit}); feedback is in runs/{job}/{target}/feedback.json")
+    print(f"NEXT: /venture-kit:run-stage {target} {job}")
+    return 3
 
 
 def status_table(job: str) -> None:
-    loops = json.loads(loops_file(job).read_text(encoding="utf-8")) if loops_file(job).exists() else {}
     print(f"{'#':>2}  {'stage':<16} {'kind':<4} {'status':<12} {'fresh':<5} loops")
     for i, s in enumerate(load_stages()):
         st, fresh = state(job, s)
-        print(f"{i:>2}  {s['name']:<16} {s['kind']:<4} {st:<12} {'yes' if fresh else '-':<5} {loops.get(s['name'], 0)}")
+        print(f"{i:>2}  {s['name']:<16} {s['kind']:<4} {st:<12} {'yes' if fresh else '-':<5} {loops(job, s)}")
 
 
 def archive(job: str) -> None:
@@ -92,17 +104,17 @@ def run(job: str, until: str | None) -> int:
         if st == "blocked":
             print(f"BLOCKED at {name}: see runs/{job}/{name}/ (status.json, output.json)")
             return 5
-        if st == "failed" and s.get("revise") and fresh:  # same input failed before: send back; changed input: re-run
-            n = bump_loop(job, name)
-            if n > int(s.get("max_loops", 2)):
-                print(f"ESCALATE: {name} failed {n - 1} revision loops; unit lead decides")
-                return 4
-            target = s["revise"]
-            print(f"REVISE: {name} failed; feedback is in runs/{job}/{target}/feedback.json")
-            print(f"NEXT: /venture-kit:run-stage {target} {job}")
-            return 3
+        if st == "passed" and feedback_pending(job, name):
+            src = next((x for x in load_stages() if x.get("revise") == name and rounds(job, name)
+                        and x["name"] == rounds(job, name)[-1].get("from")), None)
+            if src:
+                return send_back(job, src)
+        if st == "failed" and s.get("revise") and fresh:  # same input failed before; a changed input re-runs instead
+            # reached only when the target has nothing new to answer: no findings sent yet, or revised without effect
+            write_feedback(job, s["revise"], name, [{"problem": f"{name} failed; see runs/{job}/{name}/output.json"}])
+            return send_back(job, s)
         if s["kind"] == "J":
-            why = "stale (upstream changed)" if st == "passed" else st
+            why = "stale: input changed or feedback.json to answer" if st == "passed" else st
             print(f"NEXT: /venture-kit:run-stage {name} {job}    ({why})")
             return 3
         if s.get("status") == "stub" or not (ROOT / s["worker"]).exists():
@@ -110,9 +122,12 @@ def run(job: str, until: str | None) -> int:
             return 6
         print(f"RUN: {name}", flush=True)
         rc = subprocess.run([sys.executable, str(ROOT / s["worker"]), job], cwd=ROOT).returncode
-        st, _ = state(job, s)
-        if st != "passed":
-            return run(job, until) if s.get("revise") and st == "failed" else (5 if st == "blocked" else 1)
+        st, fresh = state(job, s)
+        if rc != 0 or st != "passed":
+            if st == "failed" and fresh and s.get("revise"):
+                return send_back(job, s)
+            # rc without a fresh output: the worker crashed or its inputs are missing; never loop on that
+            return 5 if st == "blocked" or rc == 2 else 1
         if name == until:
             return 0
     print("DONE: every stage passed and is fresh")
@@ -124,6 +139,9 @@ def main(argv: list[str]) -> int:
         print(__doc__)
         return 1
     job = argv[0]
+    if not JOB_ID.fullmatch(job):
+        print(f"bad job_id {job!r}: use 3-81 characters a-z, 0-9 and -")
+        return 1
     if "--status" in argv:
         status_table(job)
         return 0

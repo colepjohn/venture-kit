@@ -42,10 +42,10 @@ def block(el, depth=0):
         return f"[embed: {el.get('kind') or el.get('type') or ''} {el.get('ref') or el.get('src') or ''}]\n"
     return ''.join(block(c, depth) for c in el)
 
-raw = json.load(open(sys.argv[1]))
+raw = json.load(open(sys.argv[1], encoding='utf-8'))
 t = json.loads(raw[0]['text']) if isinstance(raw, list) else raw
 x = t['data']['xml']
 root = ET.fromstring(x)
 md = '\n'.join(block(c) for c in root)
-open(sys.argv[2], 'w').write(re.sub(r'\n{3,}', '\n\n', md))
+open(sys.argv[2], 'w', encoding='utf-8').write(re.sub(r'\n{3,}', '\n\n', md))
 print(len(md))
