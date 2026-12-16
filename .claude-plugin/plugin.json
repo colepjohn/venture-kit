@@ -1,6 +1,6 @@
 {
   "name": "venture-kit",
   "description": "Portable venture operating system: onboard or migrate a business onto a company OS (roles, design review, gates, learning loop) running on a deterministic engine (git repo, scripts, local runner, n8n) with Claude only at judgment steps.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "author": { "name": "Cole" }
 }

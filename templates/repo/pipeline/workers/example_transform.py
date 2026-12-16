@@ -14,4 +14,4 @@ def do_work(upstream: dict) -> dict:
 
 
 if __name__ == "__main__":
-    run_worker("example-transform", sys.argv[1], do_work)
+    sys.exit(run_worker("example-transform", sys.argv[1], do_work))

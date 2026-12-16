@@ -6,7 +6,9 @@ GET  /health
 Runs only stages listed in pipeline/stages.yaml:
   kind M -> python <worker> <job_id>
   kind J -> claude -p "/venture-kit:run-stage <stage> <job_id>" (subscription login; never --bare)
-Then validates runs/<job>/<stage>/output.json against its contract and returns it.
+Then validates runs/<job>/<stage>/output.json against its contract, checks that a "passed" output has its plan,
+decision log and gate score, and returns it. A stage already passed for the same input is returned without rerunning.
+Model for a J stage: `model:` in stages.yaml, else the owner role card's `model:`, else the CLI default.
 Honors config/limits.yaml: kill_switch and max_claude_runs_per_hour.
 
 Start: python scripts/runner.py   (binds 127.0.0.1:8765; override with RUNNER_HOST / RUNNER_PORT)
@@ -16,7 +18,9 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -26,7 +30,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import yaml  # noqa: E402
-from worker_lib import ROOT, ContractError, ledger, log, set_status, stage_def, stage_dir, validate  # noqa: E402
+from worker_lib import (  # noqa: E402
+    JOB_ID, ROOT, ContractError, input_hash, ledger, log, set_status, stage_def, stage_dir, upstream, validate)
 
 HOST = os.environ.get("RUNNER_HOST", "127.0.0.1")
 PORT = int(os.environ.get("RUNNER_PORT", "8765"))
@@ -51,7 +56,64 @@ def limits() -> dict:
     return yaml.safe_load(p.read_text(encoding="utf-8")) if p.exists() else {}
 
 
-def claude_cmd(stage: str, job_id: str) -> list[str]:
+def stage_model(sd: dict) -> str:
+    if sd.get("model"):
+        return str(sd["model"])
+    card = ROOT / ".claude" / "agents" / f"{sd.get('owner')}.md"
+    m = re.search(r"^model:\s*([\w.\[\]-]+)\s*$", card.read_text(encoding="utf-8"), re.M) if card.exists() else None
+    return m.group(1) if m else ""
+
+
+def child_env() -> dict:
+    """UTF-8 everywhere, and `python` inside a stage means the Python that runs this runner (the repo .venv)."""
+    env = {**os.environ, "PYTHONUTF8": "1"}
+    env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + env.get("PATH", "")
+    return env
+
+
+def run_proc(cmd: list[str], timeout: int) -> subprocess.CompletedProcess:
+    """subprocess.run, but a timeout kills the whole process tree. On Windows `claude` is a .cmd wrapper, so
+    killing only the direct child leaves Claude running and blocks on its open pipes."""
+    win = os.name == "nt"
+    proc = subprocess.Popen(cmd, cwd=ROOT, env=child_env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, encoding="utf-8", errors="replace", start_new_session=not win)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        if win:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.communicate()
+        raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+
+
+def already_passed(job_id: str, stage: str) -> dict | None:
+    """The stage's output if it passed for the current upstream input, so a retry costs nothing."""
+    out = stage_dir(job_id, stage) / "output.json"
+    try:
+        doc = json.loads(out.read_text(encoding="utf-8"))
+        if doc.get("status") == "passed" and doc.get("input_hash") == input_hash(upstream(job_id, stage)[0]):
+            validate(doc, stage)
+            return doc
+    except (OSError, json.JSONDecodeError, ContractError):
+        pass
+    return None
+
+
+def check_handoff(doc: dict, sd: dict, d: Path) -> None:
+    """No log, no handoff; no gate score, no pass. Enforced here whatever tool wrote the file."""
+    if doc.get("status") != "passed":
+        return
+    missing = [n for n in ("plan.md", "decision-log.md") if not (d / n).exists()]
+    if missing:
+        raise ContractError(f"passed without {', '.join(missing)}")
+    if sd.get("gate") and not (doc.get("gate") or {}).get("score", 0) >= 8:
+        raise ContractError(f"passed without a {sd['gate']} score of 8 or more")
+
+
+def claude_cmd(stage: str, job_id: str, model: str = "") -> list[str]:
     exe = shutil.which("claude") or "claude"
     return [
         exe, "-p", f"/venture-kit:run-stage {stage} {job_id}",
@@ -61,7 +123,7 @@ def claude_cmd(stage: str, job_id: str) -> list[str]:
         "--permission-prompts", "none",
         "--max-turns", "40",
         "--strict-mcp-config",  # stage runs load no connectors unless a stage adds --mcp-config
-    ] + (["--plugin-dir", os.environ["VENTURE_KIT_DIR"]] if os.environ.get("VENTURE_KIT_DIR") else [])
+    ] + (["--model", model] if model else []) + (["--plugin-dir", os.environ["VENTURE_KIT_DIR"]] if os.environ.get("VENTURE_KIT_DIR") else [])
 
 
 def run_stage(job_id: str, stage: str) -> tuple[int, dict]:
@@ -72,12 +134,18 @@ def run_stage(job_id: str, stage: str) -> tuple[int, dict]:
         sd = stage_def(stage)
     except ContractError as e:
         return 404, {"error": str(e)}
+    if not JOB_ID.fullmatch(job_id):
+        return 400, {"error": "job_id must be 3-81 characters a-z, 0-9 and -"}
     key = (job_id, stage)
     with _lock:
         if key in _busy:
             return 409, {"error": "stage already running for this job"}
         _busy.add(key)
     try:
+        done = already_passed(job_id, stage) if sd["kind"] == "J" else None
+        if done:
+            log(stage, job_id, "skip: already passed for this input")
+            return 200, done
         start = time.time()
         cost = 0.0
         timeout = int(sd.get("timeout_s", 1800))
@@ -93,9 +161,9 @@ def run_stage(job_id: str, stage: str) -> tuple[int, dict]:
                     return 429, {"error": "max_claude_runs_per_hour reached"}
                 _claude_runs.append(time.time())
             stage_dir(job_id, stage).mkdir(parents=True, exist_ok=True)
-            cmd = claude_cmd(stage, job_id)
+            cmd = claude_cmd(stage, job_id, stage_model(sd))
         log(stage, job_id, "start", cmd=" ".join(cmd[:3]))
-        proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=timeout)
+        proc = run_proc(cmd, timeout)
         if sd["kind"] == "J":
             try:
                 res = json.loads(proc.stdout or "{}")
@@ -110,10 +178,12 @@ def run_stage(job_id: str, stage: str) -> tuple[int, dict]:
         out = stage_dir(job_id, stage) / "output.json"
         if proc.returncode != 0 or not out.exists():
             set_status(job_id, stage, "failed", (proc.stderr or proc.stdout)[-2000:])
-            ledger(job_id, stage, sd["kind"], cost, time.time() - start, "failed")
+            if sd["kind"] == "J":  # mechanical workers write their own ledger row
+                ledger(job_id, stage, "J", cost, time.time() - start, "failed")
             return 500, {"status": "failed", "stderr": (proc.stderr or "")[-2000:]}
         doc = json.loads(out.read_text(encoding="utf-8"))
         validate(doc, stage)
+        check_handoff(doc, sd, out.parent)
         status = doc.get("status", "passed")
         set_status(job_id, stage, status)
         if sd["kind"] == "J":

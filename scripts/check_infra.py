@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def ver(cmd):
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=20).stdout.strip().splitlines()[0]
+        return subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=20).stdout.strip().splitlines()[0]
     except Exception:  # noqa: BLE001
         return ""
 
@@ -39,6 +39,8 @@ def env_has(path, key):
 
 
 def main():
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")  # Windows consoles default to cp1252 and crash on 🟢
     checks = []
 
     def add(name, ok, warn_only=False, fix=""):
@@ -46,6 +48,8 @@ def main():
 
     add("git installed", bool(shutil.which("git")), fix="Install Git for Windows")
     add("python 3.12+", sys.version_info >= (3, 12), fix="Install Python 3.12+")
+    add("python on PATH (safety hook)", ver(["python", "--version"]).startswith("Python 3"),
+        fix="The secrets hook runs `python`; add Python to PATH and turn off the Microsoft Store alias")
     add("claude CLI", bool(shutil.which("claude")), fix="Install Claude Code and sign in with the Max account")
     add("node", bool(shutil.which("node")), warn_only=True, fix="Install Node 20+ (needed for some tools)")
     add("docker", bool(shutil.which("docker")), warn_only=True, fix="CEO: install Docker Desktop (WSL2), enable start at login")
@@ -63,7 +67,7 @@ def main():
         fix="cd orchestration && docker compose up -d")
     try:
         r = subprocess.run([sys.executable, str(ROOT / "scripts" / "validate_contracts.py"), "--schemas"],
-                           capture_output=True, text=True, timeout=60)
+                           capture_output=True, encoding="utf-8", errors="replace", timeout=60)
         add("contracts valid", r.returncode == 0, fix=r.stdout[-500:])
     except Exception as e:  # noqa: BLE001
         add("contracts valid", False, fix=str(e))

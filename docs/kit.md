@@ -259,14 +259,14 @@ One Windows machine runs everything: git repo, Claude Code on the Max subscripti
 **4. Claude headless (automated).** Every judgment stage runs one command with fixed flags, through the runner:
 
 ```text
-claude -p "/{{venture}}:run-stage {{stage}} {{job_id}}" \
-  --output-format json --json-schema contracts/{{stage}}.schema.json \
-  --permission-mode acceptEdits --allowedTools "Read,Write,Edit,Bash(python pipeline/workers/*)" \
-  --permission-prompts none --max-turns 30
+claude -p "/venture-kit:run-stage {{stage}} {{job_id}}" --model {{from stages.yaml or the role card}} \
+  --output-format json --permission-mode acceptEdits \
+  --allowedTools "Read,Write,Edit,Glob,Grep,Bash(python scripts/*),Bash(python pipeline/workers/*)" \
+  --permission-prompts none --max-turns 40 --strict-mcp-config
 ```
 
 - Don't use `--bare` for these runs: bare mode ignores the subscription login and needs an API key.
-- The runner reads `structured_output`, validates it, writes `runs/<job>/<stage>/output.json`, and logs the `total_cost_usd` estimate to `ledger/costs.csv`.
+- The stage writes `runs/<job>/<stage>/output.json`. The runner validates it, rejects a pass that lacks a plan, decision log or gate score of 8+, and logs the `total_cost_usd` estimate to `ledger/costs.csv`.
 - Keep runs short and single-purpose; Max plan limits assume ordinary individual use.
 
 **5. Runner (automated).** `shared/runner.py` (about 80 lines, FastAPI or `http.server`): `POST /run {job_id, stage}` with a bearer token from `secrets/.env`. It looks up the stage in `pipeline/stages.yaml` and runs only that stage's worker or `claude -p` command, then returns the contract. It refuses any stage not in the file. Register it with Task Scheduler: trigger "At log on", action `.venv\Scripts\python.exe shared\runner.py`, "Restart on failure" 3 times.
@@ -276,7 +276,7 @@ claude -p "/{{venture}}:run-stage {{stage}} {{job_id}}" \
 ```text
 services:
   n8n:
-    image: docker.n8n.io/n8nio/n8n:3          # pin a minor after first install
+    image: docker.n8n.io/n8nio/n8n:3.6.4      # exact version; there is no bare "3" tag
     restart: unless-stopped
     ports: ["127.0.0.1:5678:5678"]            # local only
     env_file: .env                            # N8N_ENCRYPTION_KEY, GENERIC_TIMEZONE, TZ
@@ -284,16 +284,15 @@ services:
       - N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS=true
     volumes:
       - n8n_data:/home/node/.n8n
-      - ./workflows:/backup/workflows
 volumes:
   n8n_data:
 ```
 
 Then `docker compose up -d`, open `http://localhost:5678` and create the owner account (CEO, 2 min). SQLite is fine for one venture; move to the Postgres compose file only if executions pile up. The Execute Command node is disabled by default in n8n 2.x+ and should stay off: workflows call the runner with the HTTP Request node at `http://host.docker.internal:8765/run`.
 
-**7. Wire the pipeline (automated).** One n8n workflow per pipeline, generated from `pipeline/stages.yaml`: Schedule or Webhook trigger → for each stage, HTTP Request to the runner (retry 3 times, 30 s apart) → IF on `status` → on `needs_review`, send the CEO an approval message with a resume link (Wait node) → next stage. A separate Error Trigger workflow sends every failure to the CEO's alert channel. Workflow JSON is committed to `orchestration/workflows/` and imported with `n8n import:workflow`.
+**7. Wire the pipeline (automated).** One n8n workflow per pipeline, generated from `pipeline/stages.yaml`: Schedule or Webhook trigger → for each stage, HTTP Request to the runner (retry 3 times, 30 s apart) → IF on `status` → on `needs_review`, send the CEO an approval message with a resume link (Wait node) → next stage. A separate Error Trigger workflow sends every failure to the CEO's alert channel. Workflow JSON is committed to `orchestration/workflows/` and imported, with the runner credential, by `python scripts/n8n_sync.py import`.
 
-**8. Backups and recovery (automated).** Nightly n8n workflow: `n8n export:workflow --all --separate --output=/backup/workflows`, then the runner commits and pushes the repo. Weekly: copy the `n8n_data` volume to a dated archive. Recovery is clone repo, restore `orchestration/.env` key, `docker compose up -d`, import workflows.
+**8. Backups and recovery (automated).** Nightly Task Scheduler job on the host: `python scripts/n8n_sync.py export`, then commit and push the repo (n8n's Execute Command node is off, so n8n cannot run its own export). Weekly: copy the `n8n_data` volume to a dated archive. Recovery is clone repo, restore `orchestration/.env` key, `docker compose up -d`, import workflows.
 
 **9. Monitoring (automated).** Heartbeat workflow pings the runner every 15 min and alerts on 2 misses. The weekly scorecard (T14) includes pipeline health: runs, failures, retries, cost per unit.
 

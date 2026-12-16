@@ -6,9 +6,8 @@ Writes:
   heartbeat.json  Every 15 min GET /health on the runner; errors go to the error workflow.
   errors.json     Error Trigger -> notify (placeholder HTTP node: point it at your alert channel).
 
-The runner token is read by an n8n "Header Auth" credential named "venture-runner"
-(Name: Authorization, Value: Bearer <RUNNER_TOKEN>), created once in the n8n UI.
-Import: docker compose exec n8n n8n import:workflow --separate --input=/backup/workflows
+Ids are derived from the venture slug, so importing again updates the same workflows instead of duplicating them.
+Import (workflows and the "venture-runner" runner-token credential): python scripts/n8n_sync.py import
 Usage: python scripts/gen_n8n_workflow.py [--cron "0 9 * * 1,4"]
 """
 import argparse
@@ -21,11 +20,24 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from worker_lib import ROOT, load_stages  # noqa: E402
 
 RUNNER = "http://host.docker.internal:8765"
-CRED = {"httpHeaderAuth": {"id": "", "name": "venture-runner"}}
+NS = uuid.UUID("6f0c5a4e-7a53-4c53-9d0f-5b1f1a0c7e11")
+
+
+def stable_id(*parts: str) -> str:
+    return uuid.uuid5(NS, ":".join(parts)).hex[:16]
+
+
+def venture_slug() -> str:
+    import yaml
+    return yaml.safe_load((ROOT / "pipeline" / "stages.yaml").read_text(encoding="utf-8")).get("venture", "venture")
+
+
+def cred_ref(venture: str) -> dict:
+    return {"httpHeaderAuth": {"id": stable_id(venture, "credential"), "name": "venture-runner"}}
 
 
 def node(name, typ, version, params, pos, **extra):
-    n = {"id": str(uuid.uuid4()), "name": name, "type": typ, "typeVersion": version,
+    n = {"id": str(uuid.uuid5(NS, name)), "name": name, "type": typ, "typeVersion": version,
          "position": pos, "parameters": params}
     n.update(extra)
     return n
@@ -60,7 +72,7 @@ def pipeline(cron: str, venture: str) -> dict:
             "jsonBody": "={{ JSON.stringify({ job_id: $('New job id').item.json.job_id, stage: '"
                         + s["name"] + "' }) }}",
             "options": {"timeout": int(s.get("timeout_s", 1800)) * 1000 + 60000}},
-            [x, 100], credentials=CRED, retryOnFail=True, maxTries=3, waitBetweenTries=30000))
+            [x, 100], credentials=cred_ref(venture), retryOnFail=True, maxTries=3, waitBetweenTries=30000))
         nodes.append(node(chk, "n8n-nodes-base.if", 2, {
             "conditions": {"options": {"caseSensitive": True, "typeValidation": "loose"},
                            "conditions": [{"leftValue": "={{ $json.status }}", "rightValue": "passed",
@@ -73,8 +85,8 @@ def pipeline(cron: str, venture: str) -> dict:
         link(run, chk)
         link(chk, stop, idx=1)
         prev, x = chk, x + 500
-    return {"name": f"{venture} pipeline", "nodes": nodes, "connections": conns,
-            "settings": {"executionOrder": "v1", "errorWorkflow": f"{venture} errors"}, "active": False}
+    return {"id": stable_id(venture, "pipeline"), "name": f"{venture} pipeline", "nodes": nodes, "connections": conns,
+            "settings": {"executionOrder": "v1", "errorWorkflow": stable_id(venture, "errors")}, "active": False}
 
 
 def heartbeat(venture: str) -> dict:
@@ -84,9 +96,9 @@ def heartbeat(venture: str) -> dict:
         node("Runner health", "n8n-nodes-base.httpRequest", 4.2, {"url": f"{RUNNER}/health"}, [250, 0],
              retryOnFail=True, maxTries=2, waitBetweenTries=60000),
     ]
-    return {"name": f"{venture} heartbeat", "nodes": nodes,
+    return {"id": stable_id(venture, "heartbeat"), "name": f"{venture} heartbeat", "nodes": nodes,
             "connections": {"Every 15 min": {"main": [[{"node": "Runner health", "type": "main", "index": 0}]]}},
-            "settings": {"executionOrder": "v1", "errorWorkflow": f"{venture} errors"}, "active": False}
+            "settings": {"executionOrder": "v1", "errorWorkflow": stable_id(venture, "errors")}, "active": False}
 
 
 def errors(venture: str) -> dict:
@@ -98,7 +110,7 @@ def errors(venture: str) -> dict:
             "jsonBody": "={{ JSON.stringify({ text: `🔴 ${$json.workflow.name}: ${$json.execution.error.message}` }) }}"},
             [250, 0]),
     ]
-    return {"name": f"{venture} errors", "nodes": nodes,
+    return {"id": stable_id(venture, "errors"), "name": f"{venture} errors", "nodes": nodes,
             "connections": {"On error": {"main": [[{"node": "Alert CEO", "type": "main", "index": 0}]]}},
             "settings": {"executionOrder": "v1"}, "active": False}
 
@@ -107,8 +119,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--cron", default="0 9 * * 1,4", help="pipeline schedule (n8n timezone)")
     a = ap.parse_args()
-    import yaml
-    venture = yaml.safe_load((ROOT / "pipeline" / "stages.yaml").read_text(encoding="utf-8")).get("venture", "venture")
+    venture = venture_slug()
     out = ROOT / "orchestration" / "workflows"
     out.mkdir(parents=True, exist_ok=True)
     for fname, wf in (("pipeline.json", pipeline(a.cron, venture)), ("heartbeat.json", heartbeat(venture)),

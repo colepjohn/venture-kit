@@ -18,6 +18,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import unicodedata
 from pathlib import Path
 
 KIT = Path(__file__).resolve().parents[1]
@@ -40,7 +41,8 @@ DOC_MAP = {
     "T14-scorecard.md": "docs/templates/T14-scorecard.md",
     "T15-proposal.md": "docs/templates/T15-proposal.md",
 }
-SCRIPTS = ["worker_lib.py", "validate_contracts.py", "runner.py", "gen_n8n_workflow.py", "check_infra.py"]
+SCRIPTS = ["worker_lib.py", "validate_contracts.py", "runner.py", "gen_n8n_workflow.py", "check_infra.py",
+           "stage_input.py", "n8n_sync.py"]
 
 
 def render(text: str, ans: dict) -> str:
@@ -105,7 +107,8 @@ def main() -> int:
     ans.setdefault("DATE", dt.date.today().isoformat())
     ans.setdefault("KIT_VERSION", KIT_VERSION)
     if "VENTURE_NAME" in ans and "VENTURE_SLUG" not in ans:
-        ans["VENTURE_SLUG"] = re.sub(r"[^a-z0-9]+", "-", ans["VENTURE_NAME"].lower()).strip("-")
+        plain = unicodedata.normalize("NFKD", ans["VENTURE_NAME"]).encode("ascii", "ignore").decode()  # Café -> Cafe
+        ans["VENTURE_SLUG"] = re.sub(r"[^a-z0-9]+", "-", plain.lower()).strip("-")
 
     created, skipped = [], []
     repo_t = KIT / "templates" / "repo"

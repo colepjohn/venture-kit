@@ -9,6 +9,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -19,6 +20,7 @@ from jsonschema import Draft202012Validator
 
 ROOT = Path(os.environ.get("VENTURE_ROOT", Path(__file__).resolve().parents[1]))
 MAX_TRIES = 3
+JOB_ID = re.compile(r"[a-z0-9][a-z0-9-]{2,80}")  # same rule as contracts/_envelope.schema.json
 
 
 class ContractError(Exception):
@@ -42,6 +44,8 @@ def stage_def(name: str) -> dict:
 
 
 def stage_dir(job_id: str, stage: str) -> Path:
+    if not JOB_ID.fullmatch(job_id):  # also keeps "../" out of every path built from a job id
+        raise ContractError(f"bad job_id {job_id!r}: use 3-81 characters a-z, 0-9 and -")
     return ROOT / "runs" / job_id / stage
 
 
@@ -74,7 +78,7 @@ def upstream(job_id: str, stage: str) -> tuple[dict, list[str]]:
             doc = json.loads(p.read_text(encoding="utf-8"))
             if doc.get("status") == "passed":
                 out[name] = doc.get("payload", {})
-                paths.append(str(p.relative_to(ROOT)))
+                paths.append(p.relative_to(ROOT).as_posix())
     return out, paths
 
 
@@ -128,7 +132,7 @@ def run_worker(stage: str, job_id: str, do_work: Callable[[dict], dict]) -> int:
             doc = {
                 "job_id": job_id, "stage": stage, "version": 1, "status": "passed",
                 "inputs": paths, "input_hash": key, "payload": payload,
-                "decision_log": str((d / "decision-log.md").relative_to(ROOT)), "created_at": now(),
+                "decision_log": (d / "decision-log.md").relative_to(ROOT).as_posix(), "created_at": now(),
             }
             validate(doc, stage)
             if not (d / "decision-log.md").exists():
