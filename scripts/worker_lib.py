@@ -69,10 +69,15 @@ def validate(doc: dict, stage: str) -> None:
 
 
 def upstream(job_id: str, stage: str) -> tuple[dict, list[str]]:
-    """Payloads of every earlier stage that has passed, keyed by stage name."""
+    """Payloads of earlier stages that have passed, keyed by stage name.
+
+    If the stage lists `inputs:` in stages.yaml, only those stages are returned (and hashed), so an edit to an
+    unrelated upstream stage does not invalidate (or re-bill) this one.
+    """
     names = [s["name"] for s in load_stages()]
+    wanted = stage_def(stage).get("inputs") or names[: names.index(stage)]
     out, paths = {}, []
-    for name in names[: names.index(stage)]:
+    for name in wanted:
         p = stage_dir(job_id, name) / "output.json"
         if p.exists():
             doc = json.loads(p.read_text(encoding="utf-8"))
@@ -82,19 +87,59 @@ def upstream(job_id: str, stage: str) -> tuple[dict, list[str]]:
     return out, paths
 
 
-def input_hash(obj: dict) -> str:
-    return hashlib.sha256(json.dumps(obj, sort_keys=True).encode()).hexdigest()
+def missing_inputs(job_id: str, stage: str, up: dict) -> list[str]:
+    """Stages named in `inputs:` (or `requires:`) that have not passed."""
+    sd = stage_def(stage)
+    need = sd.get("requires", sd.get("inputs", []))
+    return [n for n in need if n not in up]
+
+
+def input_hash(obj: dict, files: list[str] | None = None) -> str:
+    h = hashlib.sha256(json.dumps(obj, sort_keys=True).encode())
+    for f in files or []:
+        p = ROOT / f
+        h.update(f.encode())
+        h.update(p.read_bytes() if p.exists() else b"<missing>")
+    return h.hexdigest()
+
+
+def hash_files(sd: dict, job_id: str) -> list[str]:
+    """`hash_files:` from stages.yaml; "{job}" is replaced by the job id (e.g. jobs/{job}.yaml)."""
+    return [f.replace("{job}", job_id) for f in sd.get("hash_files", []) or []]
+
+
+def file_entry(path: Path) -> dict:
+    """Asset record for payloads: binary outputs are referenced by path + sha256, never embedded."""
+    data = Path(path).read_bytes()
+    rel = str(Path(path).resolve().relative_to(ROOT)) if Path(path).resolve().is_relative_to(ROOT) else str(path)
+    return {"path": rel, "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
+
+
+def assets_intact(payload: dict) -> bool:
+    for a in payload.get("assets", []) or []:
+        p = ROOT / a["path"]
+        if not p.exists() or hashlib.sha256(p.read_bytes()).hexdigest() != a.get("sha256"):
+            return False
+    return True
 
 
 def write_atomic(path: Path, doc: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+    tmp.write_text(json.dumps(doc, indent=2, ensure_ascii=False), encoding="utf-8")
     tmp.replace(path)
 
 
 def set_status(job_id: str, stage: str, status: str, note: str = "") -> None:
     write_atomic(stage_dir(job_id, stage) / "status.json", {"status": status, "note": note, "at": now()})
+
+
+def write_feedback(job_id: str, target: str, source: str, items: list) -> None:
+    """Hand findings back to the stage that must revise (read by run-stage and by workers)."""
+    p = stage_dir(job_id, target) / "feedback.json"
+    doc = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {"rounds": []}
+    doc["rounds"].append({"from": source, "at": now(), "items": items})
+    write_atomic(p, doc)
 
 
 def ledger(job_id: str, stage: str, kind: str, cost: float, duration: float, status: str) -> None:
@@ -112,46 +157,86 @@ def log(stage: str, job_id: str, msg: str, **kw) -> None:
     print(json.dumps({"at": now(), "stage": stage, "job": job_id, "msg": msg, **kw}), file=sys.stderr)
 
 
-def run_worker(stage: str, job_id: str, do_work: Callable[[dict], dict]) -> int:
-    """Idempotent mechanical stage: same upstream input -> skip; else compute, validate, write atomically."""
+class Result:
+    """What a worker returns when the outcome is not a plain pass.
+
+    status: passed | failed | blocked. findings: list of {where, problem, fix}. cost_usd: real spend of this run.
+    """
+
+    def __init__(self, payload: dict, status: str = "passed", findings: list | None = None, cost_usd: float = 0.0):
+        self.payload, self.status, self.findings, self.cost_usd = payload, status, findings or [], cost_usd
+
+
+TRANSIENT = (OSError, TimeoutError, ConnectionError)
+
+
+def run_worker(stage: str, job_id: str, do_work: Callable[..., dict | Result]) -> int:
+    """Run a mechanical stage idempotently.
+
+    do_work(upstream) or do_work(upstream, ctx) returns a payload dict (= passed) or a Result.
+    ctx = {"job_id", "stage", "dir"}. Same input hash + passed + assets intact -> skip.
+    Failed/blocked outputs are still written (with findings) so the reviser can see them; if the stage has
+    `revise: <stage>` in stages.yaml the findings also go to that stage's feedback.json.
+    Retries only transient I/O errors, and never for `paid: true` stages.
+    """
     start = time.time()
+    sd = stage_def(stage)
     d = stage_dir(job_id, stage)
     out = d / "output.json"
     up, paths = upstream(job_id, stage)
-    key = input_hash(up)
+    key = input_hash(up, hash_files(sd, job_id))
     if out.exists():
         prev = json.loads(out.read_text(encoding="utf-8"))
-        if prev.get("input_hash") == key and prev.get("status") == "passed":
+        if prev.get("input_hash") == key and prev.get("status") == "passed" and assets_intact(prev.get("payload", {})):
             log(stage, job_id, "skip: already done for this input")
             return 0
-    set_status(job_id, stage, "running")
     d.mkdir(parents=True, exist_ok=True)
-    for attempt in range(1, MAX_TRIES + 1):
+    miss = missing_inputs(job_id, stage, up)
+    if miss:
+        set_status(job_id, stage, "blocked", f"upstream not passed: {miss}")
+        log(stage, job_id, "blocked: upstream not passed", missing=miss)
+        return 2
+    set_status(job_id, stage, "running")
+    ctx = {"job_id": job_id, "stage": stage, "dir": d}
+    tries = 1 if sd.get("paid") else int(sd.get("max_tries", MAX_TRIES))
+    for attempt in range(1, tries + 1):
         try:
-            payload = do_work(up)
+            res = do_work(up, ctx) if do_work.__code__.co_argcount >= 2 else do_work(up)
+            if not isinstance(res, Result):
+                res = Result(res)
+            payload = dict(res.payload)
+            if res.findings:
+                payload.setdefault("findings", res.findings)
             doc = {
-                "job_id": job_id, "stage": stage, "version": 1, "status": "passed",
+                "job_id": job_id, "stage": stage, "version": 1, "status": res.status,
                 "inputs": paths, "input_hash": key, "payload": payload,
                 "decision_log": (d / "decision-log.md").relative_to(ROOT).as_posix(), "created_at": now(),
+                "cost_usd": res.cost_usd,
             }
             validate(doc, stage)
             if not (d / "decision-log.md").exists():
                 (d / "decision-log.md").write_text(
-                    f"# {stage} · {job_id}\nMechanical stage; deterministic worker {stage_def(stage).get('worker')}. "
+                    f"# {stage} · {job_id}\nMechanical stage; deterministic worker {sd.get('worker')}. "
                     f"Input hash {key[:12]}.\n", encoding="utf-8")
             if not (d / "plan.md").exists():
                 (d / "plan.md").write_text(f"# Plan\nRun worker for {stage} on upstream {paths}.\n", encoding="utf-8")
             write_atomic(out, doc)
-            set_status(job_id, stage, "passed")
-            ledger(job_id, stage, "M", 0.0, time.time() - start, "passed")
-            log(stage, job_id, "passed", attempt=attempt)
-            return 0
+            set_status(job_id, stage, res.status, f"{len(res.findings)} findings" if res.findings else "")
+            if res.status != "passed" and sd.get("revise"):
+                write_feedback(job_id, sd["revise"], stage, res.findings)
+            ledger(job_id, stage, "M", res.cost_usd, time.time() - start, res.status)
+            log(stage, job_id, res.status, attempt=attempt, findings=len(res.findings))
+            return 0 if res.status == "passed" else 1
         except ContractError as e:
             log(stage, job_id, "contract violation, not retrying", error=str(e))
             break
-        except Exception as e:  # transient: retry with backoff
-            log(stage, job_id, "retry", attempt=attempt, error=repr(e))
-            time.sleep(2 ** attempt)
+        except TRANSIENT as e:
+            log(stage, job_id, "transient error", attempt=attempt, error=repr(e))
+            if attempt < tries:
+                time.sleep(2 ** attempt)
+        except Exception as e:  # noqa: BLE001 - a bug, not a blip: fail fast
+            log(stage, job_id, "worker error, not retrying", error=repr(e))
+            break
     set_status(job_id, stage, "failed")
     ledger(job_id, stage, "M", 0.0, time.time() - start, "failed")
     return 1

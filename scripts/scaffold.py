@@ -42,7 +42,7 @@ DOC_MAP = {
     "T15-proposal.md": "docs/templates/T15-proposal.md",
 }
 SCRIPTS = ["worker_lib.py", "validate_contracts.py", "runner.py", "gen_n8n_workflow.py", "check_infra.py",
-           "stage_input.py", "n8n_sync.py"]
+           "stage_input.py", "n8n_sync.py", "orchestrate.py", "stage_hash.py"]
 
 
 def render(text: str, ans: dict) -> str:

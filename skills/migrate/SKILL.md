@@ -10,7 +10,7 @@ Read the Migration Guide in `${CLAUDE_PLUGIN_ROOT}/docs/kit.md` first. Never rew
 ## M0 Snapshot (automated)
 1. Plan in chat (6 lines): sources, target, live systems, rollback point.
 2. Scaffold the target with `scripts/scaffold.py --target <folder> --answers answers.json --git` (build answers from what exists; ask the CEO only for gaps).
-3. Copy existing instructions, docs, prompts, scripts and notes into `archive/<date>/` read-only. List credentials by name and location only, never values. Commit.
+3. Copy existing instructions, docs, prompts, scripts and notes into `archive/<date>/` read-only (convert Claude Docs exports to markdown with `python ${CLAUDE_PLUGIN_ROOT}/scripts/doc2md.py`). List credentials by name and location only, never values. Commit.
 4. Write `docs/live-systems.md`: everything live, what it touches, how to stop it.
 
 ## M1 Audit (automated)

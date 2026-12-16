@@ -31,7 +31,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import yaml  # noqa: E402
 from worker_lib import (  # noqa: E402
-    JOB_ID, ROOT, ContractError, input_hash, ledger, log, set_status, stage_def, stage_dir, upstream, validate)
+    JOB_ID, ROOT, ContractError, hash_files, input_hash, ledger, log, set_status, stage_def, stage_dir, upstream, validate)
 
 HOST = os.environ.get("RUNNER_HOST", "127.0.0.1")
 PORT = int(os.environ.get("RUNNER_PORT", "8765"))
@@ -94,7 +94,7 @@ def already_passed(job_id: str, stage: str) -> dict | None:
     out = stage_dir(job_id, stage) / "output.json"
     try:
         doc = json.loads(out.read_text(encoding="utf-8"))
-        if doc.get("status") == "passed" and doc.get("input_hash") == input_hash(upstream(job_id, stage)[0]):
+        if doc.get("status") == "passed" and doc.get("input_hash") == input_hash(upstream(job_id, stage)[0], hash_files(stage_def(stage), job_id)):
             validate(doc, stage)
             return doc
     except (OSError, json.JSONDecodeError, ContractError):
@@ -113,13 +113,17 @@ def check_handoff(doc: dict, sd: dict, d: Path) -> None:
         raise ContractError(f"passed without a {sd['gate']} score of 8 or more")
 
 
-def claude_cmd(stage: str, job_id: str, model: str = "") -> list[str]:
+def claude_cmd(stage: str, job_id: str, model: str = "", extra_tools: list[str] | None = None) -> list[str]:
+    """extra_tools: per-stage `tools:` from stages.yaml, e.g. Task (gate subagents), WebFetch, WebSearch."""
     exe = shutil.which("claude") or "claude"
+    tools = "Read,Write,Edit,Glob,Grep,Bash(python scripts/*),Bash(python pipeline/workers/*)"
+    if extra_tools:
+        tools += "," + ",".join(extra_tools)
     return [
         exe, "-p", f"/venture-kit:run-stage {stage} {job_id}",
         "--output-format", "json",
         "--permission-mode", "acceptEdits",
-        "--allowedTools", "Read,Write,Edit,Glob,Grep,Bash(python scripts/*),Bash(python pipeline/workers/*)",
+        "--allowedTools", tools,
         "--permission-prompts", "none",
         "--max-turns", "40",
         "--strict-mcp-config",  # stage runs load no connectors unless a stage adds --mcp-config
@@ -161,7 +165,7 @@ def run_stage(job_id: str, stage: str) -> tuple[int, dict]:
                     return 429, {"error": "max_claude_runs_per_hour reached"}
                 _claude_runs.append(time.time())
             stage_dir(job_id, stage).mkdir(parents=True, exist_ok=True)
-            cmd = claude_cmd(stage, job_id, stage_model(sd))
+            cmd = claude_cmd(stage, job_id, stage_model(sd), sd.get("tools"))
         log(stage, job_id, "start", cmd=" ".join(cmd[:3]))
         proc = run_proc(cmd, timeout)
         if sd["kind"] == "J":
