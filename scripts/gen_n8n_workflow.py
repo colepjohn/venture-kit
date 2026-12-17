@@ -17,9 +17,9 @@ import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from worker_lib import ROOT, load_stages  # noqa: E402
+from worker_lib import ROOT, load_stages, runtime  # noqa: E402
 
-RUNNER = "http://host.docker.internal:8765"
+RUNNER = f"http://host.docker.internal:{runtime()['runner_port']}"
 NS = uuid.UUID("6f0c5a4e-7a53-4c53-9d0f-5b1f1a0c7e11")
 
 

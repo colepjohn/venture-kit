@@ -31,6 +31,13 @@ def now() -> str:
     return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
 
 
+def runtime() -> dict:
+    """Ports from config/runtime.yaml. Ventures scaffolded before v0.3.0 have no such file and keep the defaults."""
+    p = ROOT / "config" / "runtime.yaml"
+    return {"runner_port": 8765, "n8n_port": 5678,
+            **((yaml.safe_load(p.read_text(encoding="utf-8")) or {}) if p.exists() else {})}
+
+
 def load_stages() -> list[dict]:
     data = yaml.safe_load((ROOT / "pipeline" / "stages.yaml").read_text(encoding="utf-8"))
     return data.get("stages", [])

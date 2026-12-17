@@ -18,7 +18,7 @@ Add evidence to existing items instead of duplicating. `/venture-kit:improve-kit
 | 11 | P3 | Kit guide (`docs/kit.md`) regenerated from the Claude Doc on each release | Two copies can drift | Open |
 | 12 | P1 | Test on ColePC what v0.1.1 did not: runner as a Task Scheduler job at logon, published schedules, heartbeat and error alerts firing, export/restore from a backup | Needs a real venture, the n8n owner login and an alert webhook | Open |
 | 13 | P2 | Decide whether the secrets hook should act only inside venture repos | Installed for the whole user account, it blocks `.env` access for Claude in every project on the PC, not just ventures | Open, CEO's call |
-| 14 | P2 | Support two ventures on one PC: per-venture runner and n8n ports, compose project name | Ports 8765 and 5678 and the compose project name `orchestration` are fixed, so a second venture would collide with the first | Open |
+| 14 | P2 | Support two ventures on one PC: per-venture runner and n8n ports, compose project name | v0.3.0: scaffold picks a free pair and records it in `config/runtime.yaml`; tested with two running side by side. Ventures from before v0.3.0 keep 8765/5678, so only one of those fits on a PC | Done (0.3.0) |
 | 15 | P2 | n8n job ids are per minute, so two starts in the same minute share a job | `New job id` code node uses a timestamp cut to minutes | Open |
 | 16 | P2 | `migrate` needs a Claude Docs → markdown step | Red Media's PRFAQ, OS and Gate 1 lived in Claude Docs; converter written ad hoc. Shipped `scripts/doc2md.py` in v0.2.0; migrate skill should call it | Partly done |
 | 17 | P2 | Scaffold doesn't create `shared/`, `.claude/skills/`, or copy plugin agents into the venture | Red Media migration had to add them by hand | Open |
@@ -37,3 +37,4 @@ Add evidence to existing items instead of duplicating. `/venture-kit:improve-kit
 | 30 | P2 | n8n stops at a rejected stage instead of running the revision loop itself | Only `orchestrate.py` knows about `revise:`. Option: n8n calls one runner endpoint that drives the orchestrator | Open |
 | 31 | P2 | A `blocked` stage stays blocked even after its input changes | `orchestrate.py` exits 5 before checking freshness; today someone must delete the stage's output.json. Safe default for a legal red, awkward for a missing input | Open |
 | 32 | P2 | Ventures keep the script copies they were scaffolded with | A kit update does not reach `scripts/` in an existing venture repo; needs an `upgrade` mode in `scaffold.py` | Open |
+| 33 | P3 | The hook also blocks shell commands that only mention the protected folder, such as a script typed inline | Hit twice while developing the kit on ColePC; nothing was being read. Use the Write tool for such files. Loosening the rule is the CEO's call | Open |

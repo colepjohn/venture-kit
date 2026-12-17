@@ -1,0 +1,5 @@
+# Where this venture listens on this machine. Each venture on one PC needs its own pair (scaffold.py picks them).
+# After a change: set the same n8n port in orchestration/docker-compose.yml, rerun gen_n8n_workflow.py and
+# n8n_sync.py import, and restart the runner.
+runner_port: {{RUNNER_PORT}}
+n8n_port: {{N8N_PORT}}

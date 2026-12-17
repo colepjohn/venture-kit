@@ -38,7 +38,28 @@ def env_has(path, key):
     return False
 
 
+def root_of(url):
+    """The venture folder a runner serves, from its /health reply."""
+    try:
+        with urllib.request.urlopen(url, timeout=3) as r:
+            return Path(json.load(r).get("root", "")).resolve()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def ports():
+    """Read config/runtime.yaml without needing pyyaml, so this check runs on a bare machine."""
+    out = {"runner_port": 8765, "n8n_port": 5678}
+    p = ROOT / "config" / "runtime.yaml"
+    for line in p.read_text(encoding="utf-8").splitlines() if p.exists() else []:
+        k, _, v = line.partition(":")
+        if k in out and v.strip().isdigit():
+            out[k] = int(v)
+    return out
+
+
 def main():
+    rp, np = ports()["runner_port"], ports()["n8n_port"]
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")  # Windows consoles default to cp1252 and crash on 🟢
     checks = []
@@ -61,9 +82,12 @@ def main():
     add("RUNNER_TOKEN set", env_has("secrets/.env", "RUNNER_TOKEN"), fix="Run scripts/scaffold.py --secrets-only")
     add("n8n key set", env_has("orchestration/.env", "N8N_ENCRYPTION_KEY"), warn_only=True,
         fix="Run scripts/scaffold.py --secrets-only; store the key in a password manager")
-    add("runner up (127.0.0.1:8765)", http_ok("http://127.0.0.1:8765/health"), warn_only=True,
+    serving = root_of(f"http://127.0.0.1:{rp}/health")
+    if serving and serving != ROOT:
+        add(f"runner port {rp} is ours", False, fix=f"It serves {serving}; change runner_port in config/runtime.yaml")
+    add(f"runner up (127.0.0.1:{rp})", serving == ROOT, warn_only=True,
         fix="python scripts/runner.py (Task Scheduler: at logon)")
-    add("n8n up (localhost:5678)", http_ok("http://127.0.0.1:5678/healthz"), warn_only=True,
+    add(f"n8n up (localhost:{np})", http_ok(f"http://127.0.0.1:{np}/healthz"), warn_only=True,
         fix="cd orchestration && docker compose up -d")
     try:
         r = subprocess.run([sys.executable, str(ROOT / "scripts" / "validate_contracts.py"), "--schemas"],

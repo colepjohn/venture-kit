@@ -6,7 +6,8 @@ Usage:
 
 answers.json keys (uppercase, all optional; unknown {{PLACEHOLDERS}} are left for the onboard skill to fill):
   VENTURE_NAME, VENTURE_SLUG, GOAL, MISSION, CEO, REPO, MACHINE, MONTHLY_CAP, PER_TOOL, ONE_OFF, TRIAL,
-  HARD_LIMITS, VENTURE_TENETS, TIMEZONE, DATE
+  HARD_LIMITS, VENTURE_TENETS, TIMEZONE, DATE, RUNNER_PORT, N8N_PORT
+Ports are picked so ventures on one PC never share them; the choice is remembered in ~/.venture-kit/ventures.json.
 """
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ import json
 import re
 import secrets
 import shutil
+import socket
 import subprocess
 import sys
 import unicodedata
@@ -46,7 +48,7 @@ SCRIPTS = ["worker_lib.py", "validate_contracts.py", "runner.py", "gen_n8n_workf
 
 
 def render(text: str, ans: dict) -> str:
-    return re.sub(r"\{\{([A-Z_]+)\}\}", lambda m: str(ans.get(m.group(1), m.group(0))), text)
+    return re.sub(r"\{\{([A-Z][A-Z0-9_]*)\}\}", lambda m: str(ans.get(m.group(1), m.group(0))), text)
 
 
 def put(src: Path, dst: Path, ans: dict, created: list, skipped: list) -> None:
@@ -59,6 +61,28 @@ def put(src: Path, dst: Path, ans: dict, created: list, skipped: list) -> None:
     else:
         shutil.copy2(src, dst)
     created.append(dst)
+
+
+def port_free(port: int) -> bool:
+    with socket.socket() as s:
+        s.settimeout(0.3)
+        return s.connect_ex(("127.0.0.1", port)) != 0
+
+
+def pick_ports(target: Path, registry: Path = Path.home() / ".venture-kit" / "ventures.json") -> dict:
+    """A runner and n8n port pair no other venture on this PC has. 8765/5678 stay reserved for ventures made
+    before v0.3.0, which have them built in."""
+    known = json.loads(registry.read_text(encoding="utf-8")) if registry.exists() else {}
+    known = {p: v for p, v in known.items() if Path(p).exists()}
+    mine = known.get(str(target))
+    if not mine:
+        used = {v[k] for v in known.values() for k in ("RUNNER_PORT", "N8N_PORT")}
+        mine = next({"RUNNER_PORT": 8765 + i, "N8N_PORT": 5678 + i} for i in range(1, 200)
+                    if not {8765 + i, 5678 + i} & used and port_free(8765 + i) and port_free(5678 + i))
+        known[str(target)] = mine
+        registry.parent.mkdir(parents=True, exist_ok=True)
+        registry.write_text(json.dumps(known, indent=2), encoding="utf-8")
+    return mine
 
 
 def write_secrets(target: Path) -> list[str]:
@@ -110,6 +134,14 @@ def main() -> int:
         plain = unicodedata.normalize("NFKD", ans["VENTURE_NAME"]).encode("ascii", "ignore").decode()  # Café -> Cafe
         ans["VENTURE_SLUG"] = re.sub(r"[^a-z0-9]+", "-", plain.lower()).strip("-")
 
+    ans.setdefault("VENTURE_SLUG", re.sub(r"[^a-z0-9]+", "-", target.name.lower()).strip("-") or "venture")
+    if (target / ".venture-kit-version").exists() and not (target / "config" / "runtime.yaml").exists():
+        ports = {"RUNNER_PORT": 8765, "N8N_PORT": 5678}  # an older venture being topped up keeps what it runs on
+    else:
+        ports = pick_ports(target)
+    for k, v in ports.items():
+        ans.setdefault(k, v)
+
     created, skipped = [], []
     repo_t = KIT / "templates" / "repo"
     for src in sorted(repo_t.rglob("*")):
@@ -133,6 +165,7 @@ def main() -> int:
                    for m in re.findall(r"\{\{([A-Za-z_\- |]+)\}\}", f.read_text(encoding="utf-8"))})
     print(json.dumps({"target": str(target), "kit_version": KIT_VERSION, "created": len(created),
                       "skipped_existing": [str(p.relative_to(target)) for p in skipped], "secrets": sec,
+                      "runner_port": ans["RUNNER_PORT"], "n8n_port": ans["N8N_PORT"],
                       "placeholders_left": left[:60]}, indent=2))
     return 0
 

@@ -4,6 +4,7 @@ Run: python -m pytest tests  (or: python tests/test_engine.py). No Claude, n8n o
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -49,7 +50,8 @@ class Venture:
         ans = self.root.parent / "answers.json"
         ans.write_text(json.dumps({"VENTURE_NAME": "t", "MONTHLY_CAP": 1, "PER_TOOL": 1, "ONE_OFF": 1}))
         subprocess.run([sys.executable, str(KIT / "scripts" / "scaffold.py"), "--target", str(self.root),
-                        "--answers", str(ans)], check=True, capture_output=True)
+                        "--answers", str(ans)], check=True, capture_output=True,
+                       env={**os.environ, "USERPROFILE": str(self.root.parent), "HOME": str(self.root.parent)})
         self.put("pipeline/stages.yaml", STAGES)
         self.put("contracts/any.schema.json", '{"type": "object"}')
         self.put("pipeline/workers/lint.py", LINT)
@@ -165,6 +167,30 @@ def test_input_key():
     assert v.info("lint")["input_hash"] == key, "line endings must not change the key"
     w.write_bytes(src + b"# fixed\n")
     assert v.info("lint")["already_passed"] is False, "a changed worker must run again"
+
+
+def test_ventures_get_their_own_ports():
+    """Uses a temporary registry, so the real one in the home folder is not touched."""
+    sys.path.insert(0, str(KIT / "scripts"))
+    import scaffold
+    d = Path(tempfile.mkdtemp())
+    for n in ("a", "b"):
+        (d / n).mkdir()
+    reg = d / "reg" / "ventures.json"
+    a, b = scaffold.pick_ports(d / "a", reg), scaffold.pick_ports(d / "b", reg)
+    assert a != b and not set(a.values()) & set(b.values()) and 8765 not in a.values(), (a, b)
+    assert scaffold.pick_ports(d / "a", reg) == a, "a venture keeps its ports"
+
+
+def test_ports_reach_every_file():
+    v = Venture()
+    run = dict(re.findall(r"^(\w+_port): (\d+)$", (v.root / "config/runtime.yaml").read_text(encoding="utf-8"), re.M))
+    assert f"127.0.0.1:{run['n8n_port']}:5678" in (v.root / "orchestration/docker-compose.yml").read_text(encoding="utf-8")
+    assert v.py("scripts/gen_n8n_workflow.py").returncode == 0
+    assert f"host.docker.internal:{run['runner_port']}/run" in (v.root / "orchestration/workflows/pipeline.json").read_text()
+    (v.root / "config/runtime.yaml").unlink()  # a venture from before v0.3.0
+    v.py("scripts/gen_n8n_workflow.py")
+    assert "host.docker.internal:8765/run" in (v.root / "orchestration/workflows/pipeline.json").read_text()
 
 
 def test_rekey():

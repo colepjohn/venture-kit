@@ -230,8 +230,8 @@ One Windows machine runs everything: git repo, Claude Code on the Max subscripti
 | Git repo (`{{venture}}-os`) | Host, pushed to private GitHub | Source of truth for prompts, contracts, workers, workflows | Nightly push |
 | Claude Code (`claude`) | Host, signed in with the Max plan | Judgment stages via `claude -p` | Per user login |
 | Workers (Python) | Host, repo `.venv` | Mechanical stages | Called by runner |
-| Runner (`shared/runner.py`) | Host, `127.0.0.1:8765` | HTTP endpoint that runs one allow-listed stage for one job | Windows Task Scheduler, at logon |
-| n8n 3.x | Docker Desktop (WSL2), `localhost:5678` | Schedules, webhooks, retries, alerts, CEO approval pings | Compose `restart: unless-stopped`, Docker starts at login |
+| Runner (`shared/runner.py`) | Host, `127.0.0.1`, port from `config/runtime.yaml` | HTTP endpoint that runs one allow-listed stage for one job | Windows Task Scheduler, at logon |
+| n8n 3.x | Docker Desktop (WSL2), `localhost`, port from `config/runtime.yaml` | Schedules, webhooks, retries, alerts, CEO approval pings | Compose `restart: unless-stopped`, Docker starts at login |
 | Cloud scheduled tasks | Anthropic cloud | Judgment jobs that don't need local files; can be fired by n8n via API | Always on |
 
 ### Which scheduler for what
@@ -288,7 +288,7 @@ volumes:
   n8n_data:
 ```
 
-Then `docker compose up -d`, open `http://localhost:5678` and create the owner account (CEO, 2 min). SQLite is fine for one venture; move to the Postgres compose file only if executions pile up. The Execute Command node is disabled by default in n8n 2.x+ and should stay off: workflows call the runner with the HTTP Request node at `http://host.docker.internal:8765/run`.
+Then `docker compose up -d`, open `http://localhost:<n8n_port>` (in `config/runtime.yaml`; every venture on a PC gets its own) and create the owner account (CEO, 2 min). SQLite is fine for one venture; move to the Postgres compose file only if executions pile up. The Execute Command node is disabled by default in n8n 2.x+ and should stay off: workflows call the runner with the HTTP Request node at `http://host.docker.internal:<runner_port>/run`.
 
 **7. Wire the pipeline (automated).** One n8n workflow per pipeline, generated from `pipeline/stages.yaml`: Schedule or Webhook trigger → for each stage, HTTP Request to the runner (retry 3 times, 5 s apart (n8n's maximum)) → IF on `status` → on `needs_review`, send the CEO an approval message with a resume link (Wait node) → next stage. A separate Error Trigger workflow sends every failure to the CEO's alert channel. Workflow JSON is committed to `orchestration/workflows/` and imported, with the runner credential, by `python scripts/n8n_sync.py import`.
 

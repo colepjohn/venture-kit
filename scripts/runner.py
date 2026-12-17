@@ -11,7 +11,8 @@ decision log and gate score, and returns it. A stage already passed for the same
 Model for a J stage: `model:` in stages.yaml, else the owner role card's `model:`, else the CLI default.
 Honors config/limits.yaml: kill_switch and max_claude_runs_per_hour.
 
-Start: python scripts/runner.py   (binds 127.0.0.1:8765; override with RUNNER_HOST / RUNNER_PORT)
+Start: python scripts/runner.py   (binds 127.0.0.1 and the runner_port in config/runtime.yaml;
+override with RUNNER_HOST / RUNNER_PORT)
 """
 from __future__ import annotations
 
@@ -31,11 +32,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import yaml  # noqa: E402
 from worker_lib import (  # noqa: E402
-    JOB_ID, ROOT, ContractError, feedback_pending, hash_files, input_hash, ledger, log, set_status, stage_def,
+    JOB_ID, ROOT, ContractError, feedback_pending, hash_files, input_hash, ledger, log, runtime, set_status, stage_def,
     stage_dir, upstream, validate)
 
 HOST = os.environ.get("RUNNER_HOST", "127.0.0.1")
-PORT = int(os.environ.get("RUNNER_PORT", "8765"))
+PORT = int(os.environ.get("RUNNER_PORT") or runtime()["runner_port"])
 _claude_runs: list[float] = []
 _lock = threading.Lock()
 _busy: set[tuple[str, str]] = set()

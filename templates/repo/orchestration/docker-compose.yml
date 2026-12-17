@@ -1,8 +1,9 @@
+name: "{{VENTURE_SLUG}}"                      # keeps containers and volumes apart from other ventures
 services:
   n8n:
     image: docker.n8n.io/n8nio/n8n:3.6.4      # exact version: n8n publishes no bare "3" tag; upgrade on purpose
     restart: unless-stopped
-    ports: ["127.0.0.1:5678:5678"]            # local only
+    ports: ["127.0.0.1:{{N8N_PORT}}:5678"]            # local only; host port also in config/runtime.yaml
     env_file: .env                            # N8N_ENCRYPTION_KEY, GENERIC_TIMEZONE, TZ
     environment:
       - N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS=true
